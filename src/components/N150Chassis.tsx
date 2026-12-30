@@ -1,10 +1,10 @@
 import { tr } from "../i18n/index.ts";
-import { memo, useEffect, useState, type ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { ChassisLead } from "./ChassisLead";
 import { FanRotor } from "./FanRotor";
 import type { EthernetPort, HardwareIOTelemetry } from "../types/network";
 
-import { framePose, panelScaleY, presetPose, shell, useChassisOrbit, type Perspective } from "./useChassisOrbit";
+import { framePose, panelScaleY, presetPose, shell, type Perspective } from "./useChassisOrbit";
 export type { Perspective } from "./useChassisOrbit";
 export { N150Defs } from "./N150Defs";
 
@@ -22,7 +22,7 @@ export const frontKeys = [
   "USB 3.0 #1",
   "USB 3.0 #2",
 ];
-export const rearKeys = ["DC-12V", "ETH0", "ETH1", "ETH2", "ETH3", "ETH4", "ETH5"];
+export const rearKeys = ["DC-12V", "ETH0", "ETH1", "ETH2", "ETH3"];
 // Socket centres in the rear panel's viewBox, shared by the artwork, lights and plugs.
 const powerJack = {x:204, y:326};
 const jackX = (index: number) => 280 + index * 92;
@@ -598,60 +598,21 @@ type StaticChassisProps = {
 export type ChassisProps = InteractiveChassisProps | StaticChassisProps;
 
 function N150InteractiveChassis({ view, rpm, manual = false, onCamera, select, ...props }: InteractiveChassisProps) {
-  const { stage, body, controls } = useChassisOrbit(view, manual, onCamera, select);
-  const [visible, setVisible] = useState(true);
-  useEffect(() => {
-    const el = stage.current!;
-    let inView = true;
-    const update = () => setVisible(inView && !document.hidden);
-    const observer = new IntersectionObserver(([entry]) => {
-      inView = entry.isIntersecting;
-      update();
-    });
-    observer.observe(el);
-    document.addEventListener("visibilitychange", update);
-    update();
-    return () => {
-      document.removeEventListener("visibilitychange", update);
-      observer.disconnect();
-    };
-  }, [stage]);
+  void view; void rpm; void manual; void onCamera;
   return (
-    <div className="bk-drawing" data-visible={visible} role="group" tabIndex={0} ref={stage} {...controls}
-      aria-label={tr("机箱，拖动或用方向键旋转，轻点顶盖俯视，回车切换正背面，Home 键回正")}>
-      <div className="bk-orbit" ref={body} aria-hidden="true">
-        <div className="bk-shadow" style={shadowStyle} />
-        <SideRails />
-        <ChassisLead id="DC-12V" kind="dc" {...powerJack} spread={-37} plugged={props.online} />
-        {rearKeys.slice(1).map((id, index) => {
-          const port = props.ports.find(p => p.id.toUpperCase() === id);
-          const up = props.online && linked(port);
+    <div className="bk-drawing" role="group" aria-label={tr("机箱")}>
+      <img src="/chassis-user.png" alt="" style={{ width: "100%", maxWidth: 520, display: "block", margin: "0 auto", objectFit: "contain" }} />
+      <div style={{ display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap", marginTop: 8 }}>
+        {rearKeys.map(id => {
+          const port = props.ports?.find(p => p.id.toUpperCase() === id);
+          const up = id === "DC-12V" ? props.online : props.online && linked(port);
           return (
-            <ChassisLead
-              key={id}
-              id={id}
-              kind="rj45"
-              x={jackX(index)}
-              y={jackY - 4}
-              spread={(index - 2.5) * 10}
-              plugged={up}
-              isWan={port?.role === "WAN1"}
-              rxMbps={up && port?.ratesValid ? port.rxMbps : undefined}
-              txMbps={up && port?.ratesValid ? port.txMbps : undefined}
-            />
+            <button key={id} type="button" onClick={() => select(id)}
+              style={{ padding: "4px 10px", borderRadius: 999, border: "1px solid var(--border, #ccc)", background: up ? "rgba(34,197,94,.15)" : "transparent", cursor: "pointer" }}>
+              {id}{up ? " ●" : ""}
+            </button>
           );
         })}
-        <svg viewBox="76 -52 808 610" className="bk-lid" data-face="top" style={lidStyle}>
-          <Lid />
-          <Rotor rpm={visible ? rpm : undefined} />
-        </svg>
-        {[false, true].map(front => (
-          <svg key={String(front)} viewBox="32 185 896 236" preserveAspectRatio="none" data-face={front ? "front" : "rear"}
-            style={panelStyle(front)}>
-            <Bezel />
-            <Face {...props} front={front} />
-          </svg>
-        ))}
       </div>
     </div>
   );
@@ -667,6 +628,8 @@ export function N150Chassis(props: ChassisProps) {
     const online = Boolean(ports && ports.length > 0);
     return (
       <div className="bk-mini" style={{ width: size, height: boxH }} aria-hidden="true">
+        <img src="/chassis-user.png" alt="" style={{ width: size, height: boxH, objectFit: "contain", display: "block" }} />
+        {false && (<>
         <div className="bk-orbit" style={{ transform }}>
           <div className="bk-shadow" style={shadowStyle} />
           <SideRails />
@@ -703,6 +666,7 @@ export function N150Chassis(props: ChassisProps) {
             <Face front={false} ports={ports ?? []} online={online} still />
           </svg>
         </div>
+        </>)}
       </div>
     );
   }

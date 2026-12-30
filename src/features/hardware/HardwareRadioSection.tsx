@@ -497,7 +497,7 @@ export function HardwareRadioSection({
 
   const bandCards = [
     { key: "5g", title: tr("5 GHz 信道"), info: band5g, padCls: "lg:pr-5" },
-    { key: "24g", title: tr("2.4 GHz 信道"), info: band24g, padCls: "lg:px-5" },
+    ...(r24g ? [{ key: "24g", title: tr("2.4 GHz 信道"), info: band24g, padCls: "lg:px-5" }] : []),
   ] as const;
 
   return (

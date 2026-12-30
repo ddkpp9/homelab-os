@@ -51,8 +51,8 @@ func apSSHArgs(script string, connectTimeoutSec int) []string {
 		"-o", "StrictHostKeyChecking=accept-new",
 		"-o", "UserKnownHostsFile=" + knownHosts,
 		"-o", "ConnectTimeout=" + strconv.Itoa(connectTimeoutSec),
-		"-o", "HostKeyAlgorithms=ssh-rsa",
-		"-o", "PubkeyAcceptedAlgorithms=+ssh-rsa",
+		"-o", "HostKeyAlgorithms=ssh-ed25519,rsa-sha2-512,rsa-sha2-256,ssh-rsa",
+		"-o", "PubkeyAcceptedAlgorithms=+ssh-rsa,ssh-ed25519",
 		"-o", "KexAlgorithms=curve25519-sha256@libssh.org",
 		"-o", "Ciphers=chacha20-poly1305@openssh.com,aes128-ctr",
 		"-i", apSSHKeyPath(),
@@ -76,9 +76,9 @@ func classifyAPIfname(site *config.SiteConfig, ifname string) (uplink, band, ssi
 		primaryID = ap.ID
 	}
 	switch {
-	case ifname == "wl0":
+	case ifname == "wl0" || ifname == "phy1-ap0":
 		return primaryID, "5g", "WLAN 5G"
-	case ifname == "wl1":
+	case ifname == "wl1" || ifname == "phy0-ap0":
 		return primaryID, "2.4g", "WLAN 2.4G"
 	case ifname == "wl16" || ifname == "wl17" || ifname == "wl13":
 		return primaryID, "iot", "IoT WLAN"
@@ -144,23 +144,44 @@ func mergeIWAssocList(site *config.SiteConfig, res map[string]apClientInfo, asso
 		return
 	}
 	curIf := ""
+	lastMAC := ""
 	for _, line := range strings.Split(assocPart, "\n") {
 		trim := strings.TrimSpace(line)
 		if strings.HasPrefix(trim, "===IF:") && strings.HasSuffix(trim, "===") {
 			curIf = strings.TrimSuffix(strings.TrimPrefix(trim, "===IF:"), "===")
 			continue
 		}
+		if lastMAC != "" {
+			if rm := regexp.MustCompile(`^(?:RX|TX):\s*([0-9.]+)\s*MBit/s`).FindStringSubmatch(trim); len(rm) >= 2 {
+				if e, ok := res[lastMAC]; ok {
+					if v, err := strconv.ParseFloat(rm[1], 64); err == nil && int(v) > e.LinkSpeedMbps {
+						e.LinkSpeedMbps = int(v)
+						res[lastMAC] = e
+					}
+				}
+				continue
+			}
+		}
 		m := reTrafficdAssoc.FindStringSubmatch(trim)
-		if len(m) < 7 {
+		var mac string
+		var rssi, snr, phy int
+		if len(m) >= 7 {
+			mac = strings.ToUpper(m[1])
+			rssi, _ = strconv.Atoi(m[2])
+			snr, _ = strconv.Atoi(m[4])
+			rxPhy, _ := strconv.Atoi(m[5])
+			txPhy, _ := strconv.Atoi(m[6])
+			phy = max(rxPhy, txPhy)
+		} else if om := regexp.MustCompile(`^([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\s+(-?\d+)\s+dBm\s*/\s*(-?\d+)\s+dBm\s+\(SNR\s+(\d+)\)`).FindStringSubmatch(trim); len(om) >= 5 {
+			// OpenWrt iwinfo assoclist format
+			mac = strings.ToUpper(om[1])
+			rssi, _ = strconv.Atoi(om[2])
+			snr, _ = strconv.Atoi(om[4])
+		} else {
 			continue
 		}
-		mac := strings.ToUpper(m[1])
-		rssi, _ := strconv.Atoi(m[2])
-		snr, _ := strconv.Atoi(m[4])
-		rxPhy, _ := strconv.Atoi(m[5])
-		txPhy, _ := strconv.Atoi(m[6])
-		phy := max(rxPhy, txPhy)
 
+		lastMAC = mac
 		// Map configured mesh backhaul radio MACs onto the mesh AP LAN MAC.
 		uplink, band, ssid := classifyAPIfname(site, curIf)
 		if curIf == "wl5" {
@@ -222,7 +243,7 @@ func fetchXiaomiAPTrafficd(parent context.Context) (map[string]apClientInfo, boo
 	defer cancel()
 	script := `ubus call trafficd hw
 echo "===IWASSOC==="
-for i in wl0 wl1 wl16 wl17 wl5; do
+for i in phy1-ap0 phy0-ap0 wl0 wl1 wl16 wl17 wl5; do
 echo "===IF:$i==="
 iwinfo $i assoclist 2>/dev/null
 done`
@@ -241,7 +262,7 @@ done`
 
 	res, ok := parseTrafficdPayload(site, trafficPart)
 	if !ok {
-		return res, false
+		res = make(map[string]apClientInfo)
 	}
 	mergeIWAssocList(site, res, assocPart)
 	return res, true
@@ -364,11 +385,11 @@ func applyRadioInfoLine(r *RadioTelemetry, trim string) {
 }
 
 func parseXiaomiRadioSections(raw string) ([]string, map[string]*RadioTelemetry, []radioScanEntry, []radioScanEntry) {
-	order := []string{"wl0", "wl1", "wl17"}
+	order := []string{"phy1-ap0", "phy0-ap0", "wl0", "wl1", "wl17"}
 	byIf := make(map[string]*RadioTelemetry, 3)
 	for _, ifn := range order {
 		band := "2.4 GHz"
-		if ifn == "wl0" {
+		if ifn == "wl0" || ifn == "phy1-ap0" {
 			band = "5 GHz"
 		}
 		byIf[ifn] = &RadioTelemetry{Iface: ifn, Band: band, StrongestDbm: -100}
@@ -486,7 +507,7 @@ func fetchXiaomiAPRadios(parent context.Context) ([]RadioTelemetry, bool) {
 	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
-	script := `for i in wl0 wl1 wl17; do
+	script := `for i in phy1-ap0 phy0-ap0 wl0 wl1 wl17; do
 echo "===IF:$i==="
 iwinfo $i info 2>/dev/null
 iw dev $i info 2>/dev/null | grep -o 'width: [0-9]* MHz'
@@ -494,9 +515,9 @@ echo "===STAS:$i==="
 iwinfo $i assoclist 2>/dev/null | grep -c dBm
 done
 echo "===SCAN:24==="
-iw dev wl1 scan dump 2>/dev/null | awk '/^BSS / {b=$2; f=0; s=-100} /freq:/ {f=$2} /signal:/ {s=$2; print b, f, s}'
+iw dev phy0-ap0 scan dump 2>/dev/null; iw dev wl1 scan dump 2>/dev/null | awk '/^BSS / {b=$2; f=0; s=-100} /freq:/ {f=$2} /signal:/ {s=$2; print b, f, s}'
 echo "===SCAN:5==="
-iw dev wl0 scan dump 2>/dev/null | awk '/^BSS / {b=$2; f=0; s=-100} /freq:/ {f=$2} /signal:/ {s=$2; print b, f, s}'`
+iw dev phy1-ap0 scan dump 2>/dev/null; iw dev wl0 scan dump 2>/dev/null | awk '/^BSS / {b=$2; f=0; s=-100} /freq:/ {f=$2} /signal:/ {s=$2; print b, f, s}'`
 	out, err := sysx.Command(ctx, "/usr/bin/ssh", apSSHArgs(script, 3)...).Output()
 	if err != nil || len(out) == 0 {
 		return nil, false
