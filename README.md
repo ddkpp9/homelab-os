@@ -1,3 +1,59 @@
+# HomeLab OS — li 的部署（iStoreOS + CT3003）
+
+这是 [imetn/homelab-os](https://github.com/imetn/homelab-os) 的 fork，`li-adapt` 分支是适配我家网络的版本。原项目说明在下方。
+
+## 我的网络
+
+| 设备 | 地址 | 说明 |
+|---|---|---|
+| 软路由（网关） | `10.0.0.1` | x86_64 iStoreOS 25.12.6，4 网口鳍片机箱，PPPoE 拨号（eth0），LAN `10.0.0.0/24`，eth1 接 AP，eth3 空闲作逃生口 |
+| AP | `10.0.0.207` | 思创 CT3003（MT7981B），官方 OpenWrt 25.12.6，哑 AP 桥接，DHCP/IPv6 全由主路由负责 |
+| Wi-Fi | SSID `aa` | 只开 5G（phy1-ap0，CH36 / 80MHz），2.4G 关闭 |
+
+## 控制台
+
+- 控制台：https://homelab.josd.top:8444 （DNS A 记录指向 `10.0.0.1`，灰云，仅局域网可达；Caddy 用 8444，因为 443 被 LuCI 占着）
+- 测速域名：`speed.josd.top` → `10.0.0.1`
+- 救援页：https://10.0.0.1:4443
+- 证书：Let's Encrypt，经 Cloudflare DNS-01 签发（josd.top 域，token 只放在路由器 `.env` 里，不进仓库）
+- 数据目录：`/mnt/nvme0n1p4/apps/hl-home`（site.json、auth.json、deploy/.env、dist）
+- 程序：`/usr/local/bin/homelab-agent` + `/usr/local/bin/homelab-guard`，监听 `127.0.0.1:4180`，Caddy 反代
+- 装前备份：`/mnt/nvme0n1p4/backup-before-homelab-202612302351.tar.gz`
+- 原版 agent 备份：`/usr/local/bin/homelab-agent.bak-20261231`；原版 dist 备份：`dist.bak-20261231`
+
+## AP 无线数据怎么来的
+
+原版只认小米 AP（`wl0/wl1` + trafficd）。我的 CT3003 是官方 OpenWrt，所以 `li-adapt` 改了 `agent/collect_wireless.go`：
+
+- 接口认 `phy1-ap0`（5G）/ `phy0-ap0`（2.4G）
+- 解析 OpenWrt iwinfo assoclist 格式（信号、SNR、RX/TX 协商速率）
+- 没有 trafficd 时不报错，退回 iwinfo 数据
+- SSH 接受 ed25519 主机密钥（AP 是 Dropbear）
+
+路由器到 AP 用免密 SSH 轮询：路由器 `/root/.ssh/id_os2`（OpenSSH 格式，路由器上装了 openssh-client/keygen；Dropbear 客户端公钥认证对这台 AP 不通），AP 的 `/etc/dropbear/authorized_keys` 只留这一把。`site.json` 里 `apNodes[0].sshKeyPath` 指向它。
+
+## 其他适配
+
+- 机箱图换成我这台 4 网口鳍片机箱照片 `public/chassis-user.png`，网口只显示 ETH0–ETH3
+- 没开 2.4G 时隐藏 2.4G 信道卡片
+- AP 软件源换清华镜像（`mirrors.tuna.tsinghua.edu.cn/openwrt`），已装中文语言包；AP 有不死 U-Boot（default 布局），刷的是官方 sysupgrade 镜像
+
+## 重新部署
+
+本地改完后：
+
+```bash
+pnpm install --frozen-lockfile && pnpm build
+cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o ../deploy/bin/homelab-agent-linux-amd64 .
+# 把 dist/ 和二进制拷到路由器，覆盖 /mnt/nvme0n1p4/apps/hl-home/dist 和 /usr/local/bin/homelab-agent
+/etc/init.d/homelab-agent restart
+curl -s http://127.0.0.1:4180/api/v1/health
+```
+
+注意：直接用上游原版部署会丢掉上面的适配（无线、机箱图），要用本分支代码构建。
+
+---
+
 # HomeLab OS
 
 <a href="https://trendshift.io/repositories/431583" target="_blank" rel="noopener noreferrer">
